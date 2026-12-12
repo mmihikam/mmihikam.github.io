@@ -465,23 +465,176 @@
     try { localStorage.setItem("theme", dark ? "dark" : "light"); } catch (e) {}
   });
 
-  // Snow: type "snow" anywhere, or tap the year in the last footer five times quickly
+  // Snow: type "snow" anywhere, or tap the year in the last footer five times quickly.
+  // Drawn on one canvas: flakes fall, land on the pile, stack up, and the settled pile can be pushed around with the mouse.
   let snow = null;
   function toggleSnow() {
-    if (snow) { snow.classList.add("snow--off"); const s = snow; snow = null; setTimeout(() => s.remove(), 1200); return; }
-    const glyphs = ["❄", "❅", "❆", "✻", "✼", "❉", "*"];
-    const n = Math.min(90, Math.round(innerWidth / 18));
+    if (snow) { snow.classList.add("snow--off"); const s = snow; snow = null; s._stop(); setTimeout(() => s.remove(), 1200); return; }
     snow = document.createElement("div");
     snow.className = "snow"; snow.setAttribute("aria-hidden", "true");
-    for (let i = 0; i < n; i++) {
-      const f = document.createElement("span"), size = 10 + Math.random() * 16;
-      f.textContent = glyphs[i % glyphs.length] + "︎";
-      f.style.cssText = `left:${(Math.random() * 100).toFixed(2)}%;font-size:${size.toFixed(1)}px;opacity:${(.55 + Math.random() * .45).toFixed(2)};` +
-        `--drift:${(Math.random() * 120 - 60).toFixed(0)}px;--spin:${(Math.random() * 360 - 180).toFixed(0)}deg;` +
-        `animation-duration:${(9 + Math.random() * 12 - size / 6).toFixed(1)}s;animation-delay:-${(Math.random() * 18).toFixed(1)}s`;
-      snow.appendChild(f);
-    }
+    const cv = document.createElement("canvas");
+    snow.appendChild(cv);
+    snow._stop = runSnow(cv);
     document.body.appendChild(snow);
+  }
+
+  function runSnow(cv) {
+    const ctx = cv.getContext("2d");
+    const glyphs = ["❄", "❅", "❆", "✼", "❉", "*"], specks = ["dot", "dot", "glow", "ring"];
+    const font = `"Segoe UI Symbol", "Apple Symbols", "DejaVu Sans", ${getComputedStyle(document.body).fontFamily}`;
+    const slow = matchMedia("(prefers-reduced-motion: reduce)").matches ? .35 : 1;
+    const G = .22, STEP = 1000 / 60;
+    let W = 0, H = 0, dpr = 1, raf = 0, last = performance.now(), acc = 0, cap = 0;
+    const sprites = new Map(), falling = [], pile = [];
+    const mouse = { x: -1e4, y: -1e4, vx: 0, vy: 0, t: 0 };
+
+    // pre-rendered flake images, so hundreds of glyphs stay cheap to draw
+    function sprite(kind, size) {
+      const key = kind + size;
+      if (sprites.has(key)) return sprites.get(key);
+      const box = Math.ceil(size * 1.5 + 6), c = document.createElement("canvas"), g = c.getContext("2d");
+      c.width = c.height = Math.ceil(box * dpr); g.scale(dpr, dpr);
+      const m = box / 2;
+      g.shadowColor = "rgba(41, 53, 60, .35)"; g.shadowBlur = 2 * dpr;
+      g.fillStyle = g.strokeStyle = "#fff";
+      if (kind === "dot") { g.beginPath(); g.arc(m, m, size / 2, 0, 7); g.fill(); }
+      else if (kind === "glow") {
+        g.shadowColor = "rgba(255, 255, 255, .7)"; g.shadowBlur = 5 * dpr;
+        g.beginPath(); g.arc(m, m, size / 2, 0, 7); g.fill();
+      } else if (kind === "ring") { g.lineWidth = 1.5; g.beginPath(); g.arc(m, m, size / 2 - .75, 0, 7); g.stroke(); }
+      else { g.font = `${size}px ${font}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(kind + "︎", m, m + size * .05); }
+      const s = { c, box };
+      sprites.set(key, s);
+      return s;
+    }
+
+    function makeFlake(i, scatter) {
+      const speck = i % 3 === 2; // roughly 1 in 3 is a small speck
+      const kind = speck ? specks[i % specks.length] : glyphs[i % glyphs.length];
+      const size = Math.round(speck ? (kind === "ring" ? 6 + Math.random() * 5 : 3 + Math.random() * 3) : 10 + Math.random() * 16);
+      return {
+        kind, size, r: speck ? Math.max(size / 2, 2) : size * .36,
+        alpha: .55 + Math.random() * .45,
+        x: Math.random() * W, y: scatter ? Math.random() * H : -20 - Math.random() * 40,
+        sway: (speck ? 15 : 30) * Math.random(), phase: Math.random() * 7, freq: .3 + Math.random() * .4,
+        speed: (H + 60) / ((speck ? 13 + Math.random() * 10 : 9 + Math.random() * 12 - size / 6) * 1000),
+        angle: Math.random() * 6.28, spin: (Math.random() - .5) * .0006 * (speck ? 0 : 1),
+      };
+    }
+
+    function resize() {
+      const oldH = H;
+      dpr = Math.min(devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight;
+      cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+      sprites.clear();
+      cap = Math.round(Math.min(1040, Math.max(320, W * .64)));
+      if (oldH) for (const p of pile) { p.y += H - oldH; p.py += H - oldH; p.x = Math.min(p.x, W - p.r); p.px = p.x; }
+    }
+
+    // surface height of the pile, in 6px columns, so falling flakes know where to land
+    const COL = 6; let surface = [];
+    function updateSurface() {
+      surface = new Array(Math.ceil(W / COL) + 1).fill(H);
+      for (const p of pile) {
+        const a = Math.max(0, Math.floor((p.x - p.r) / COL)), b = Math.min(surface.length - 1, Math.floor((p.x + p.r) / COL));
+        for (let i = a; i <= b; i++) if (p.y - p.r < surface[i]) surface[i] = p.y - p.r;
+      }
+    }
+
+    function physics() {
+      // verlet: velocity is the difference from the last position
+      for (const p of pile) {
+        const vx = (p.x - p.px) * .97, vy = (p.y - p.py) * .97;
+        p.px = p.x; p.py = p.y;
+        p.x += vx; p.y += vy + G;
+        p.angle += vx * .06;
+      }
+      // spatial grid for neighbour checks
+      const cell = 24, grid = new Map();
+      for (let i = 0; i < pile.length; i++) {
+        const p = pile[i], k = ((p.x / cell) | 0) * 4096 + ((p.y / cell + 64) | 0);
+        (grid.get(k) || grid.set(k, []).get(k)).push(i);
+      }
+      for (let it = 0; it < 3; it++) {
+        for (let i = 0; i < pile.length; i++) {
+          const p = pile[i], cx = (p.x / cell) | 0, cy = (p.y / cell + 64) | 0;
+          for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) {
+            const list = grid.get(gx * 4096 + gy); if (!list) continue;
+            for (const j of list) {
+              if (j <= i) continue;
+              const q = pile[j], dx = q.x - p.x, dy = q.y - p.y, min = p.r + q.r, d2 = dx * dx + dy * dy;
+              if (d2 >= min * min || d2 === 0) continue;
+              const d = Math.sqrt(d2), push = (min - d) / d * .5;
+              p.x -= dx * push; p.y -= dy * push; q.x += dx * push; q.y += dy * push;
+              // a little stickiness, so flakes heap up instead of flowing flat like sand
+              p.px += (p.x - p.px) * .12; q.px += (q.x - q.px) * .12;
+            }
+          }
+        }
+        for (const p of pile) {
+          if (p.y > H - p.r) { p.y = H - p.r; p.px += (p.x - p.px) * .35; } // floor, with friction
+          if (p.x < p.r) { p.x = p.r; p.px = p.x; } else if (p.x > W - p.r) { p.x = W - p.r; p.px = p.x; }
+        }
+      }
+      // the mouse shoves anything it passes through, in the direction it is moving
+      if (performance.now() - mouse.t < 80) {
+        const R = 42;
+        for (const p of pile) {
+          const dx = p.x - mouse.x, dy = p.y - mouse.y, d = Math.hypot(dx, dy);
+          if (d > R + p.r || d === 0) continue;
+          const f = 1 - d / (R + p.r);
+          let ix = (mouse.vx * .35 + dx / d * 2.5) * f, iy = (mouse.vy * .35 + dy / d * 2.5 - 1.5) * f;
+          const m = Math.hypot(ix, iy); if (m > 9) { ix *= 9 / m; iy *= 9 / m; }
+          p.px -= ix; p.py -= iy;
+        }
+      }
+    }
+
+    function frame(now) {
+      raf = requestAnimationFrame(frame);
+      const dt = Math.min(now - last, 50); last = now;
+      updateSurface();
+      for (let i = 0; i < falling.length; i++) {
+        const f = falling[i];
+        f.y += f.speed * dt * slow;
+        f.angle += f.spin * dt * slow;
+        const sx = f.x + Math.sin(now / 1000 * f.freq + f.phase) * f.sway;
+        const col = surface[Math.max(0, Math.min(surface.length - 1, Math.floor(sx / COL)))];
+        if (f.y + f.r >= col) {
+          if (pile.length < cap) pile.push({ kind: f.kind, size: f.size, r: f.r, alpha: f.alpha, angle: f.angle, x: sx, y: col - f.r, px: sx, py: col - f.r - 1 });
+          falling[i] = makeFlake(i, false);
+        }
+      }
+      acc += dt;
+      while (acc >= STEP) { physics(); acc -= STEP; }
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      const draw = (f, x, y) => {
+        const s = sprite(f.kind, f.size);
+        ctx.globalAlpha = f.alpha;
+        ctx.setTransform(dpr, 0, 0, dpr, x * dpr, y * dpr);
+        if (f.angle) ctx.rotate(f.angle);
+        ctx.drawImage(s.c, -s.box / 2, -s.box / 2, s.box, s.box);
+      };
+      for (const f of falling) draw(f, f.x + Math.sin(now / 1000 * f.freq + f.phase) * f.sway, f.y);
+      for (const p of pile) draw(p, p.x, p.y);
+      ctx.globalAlpha = 1;
+    }
+
+    function onMove(e) {
+      const t = performance.now();
+      if (t - mouse.t < 100) { mouse.vx = e.clientX - mouse.x; mouse.vy = e.clientY - mouse.y; } else { mouse.vx = mouse.vy = 0; }
+      mouse.x = e.clientX; mouse.y = e.clientY; mouse.t = t;
+    }
+
+    resize();
+    const n = Math.min(130, Math.round(innerWidth / 12));
+    for (let i = 0; i < n; i++) falling.push(makeFlake(i, true));
+    addEventListener("resize", resize);
+    addEventListener("pointermove", onMove, { passive: true });
+    raf = requestAnimationFrame(frame);
+    return () => { cancelAnimationFrame(raf); removeEventListener("resize", resize); removeEventListener("pointermove", onMove); };
   }
   let typed = "";
   document.addEventListener("keydown", (e) => {
