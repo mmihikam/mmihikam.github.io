@@ -13,7 +13,7 @@ window.SITE = {
     firstName: "Mihika",
     fullName: "Mihika Mukherjee",
     school: "Purdue University",
-    degree: "B.S. Industrial Engineering",
+    degree: "B.S. Computer Engineering",
     minor: "Mathematics",
     classOf: "2028",
     city: "West Lafayette, IN",
@@ -26,14 +26,14 @@ window.SITE = {
 
   /* ------------------------------------------------------------ home window */
   home: {
-    sub: "Industrial engineering, minor in mathematics, Purdue University",
+    sub: "Computer engineering, minor in mathematics, Purdue University",
   },
 
   /* --------------------------------------------------------- about window */
   about: {
-    title: "Industrial engineering student",
+    title: "Computer engineering student",
     intro: [
-      "I’m Mihika, a third-year industrial engineering student at Purdue University with a minor in mathematics. I enjoy working with hardware and learning how processes work, and I like finding the changes that make them run better.",
+      "I’m Mihika, a third-year computer engineering student at Purdue University with a minor in mathematics. I enjoy working with hardware and learning how processes work, and I like finding the changes that make them run better.",
     ],
     skills: [
       { group: "Process", items: ["Value stream mapping", "Root cause analysis"] },
